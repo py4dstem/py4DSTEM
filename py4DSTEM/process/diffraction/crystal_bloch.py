@@ -729,7 +729,7 @@ def generate_Kikuchi(
     incident_tilt: ArrayLike | None = None,
     include_spots: bool = False,
     alpha_mrad: float = 0.0,
-    depth_steps: int = 64,
+    depth_steps: int = 128,
     tds_tolerance: float = 1e-5,
     tds_stride: int = 1,
 ) -> np.ndarray:
@@ -765,8 +765,12 @@ def generate_Kikuchi(
             keeping elastic disks at full resolution. Interpolation preserves
             the coarse TDS sum. Default 1 uses identical grids. Ensure that the
             coarse grid resolves the bands and samples the incident aperture.
-        depth_steps: Gauss–Legendre points per thickness for Eq. 39. Increase
-            for thick specimens and large beam sets and check convergence.
+        depth_steps: Gauss–Legendre points per thickness for the scattering
+            depth integral in Omoto Eq. 39 (default 128). Typical values are
+            64–256. Use 64 for previews and try 256 or more for thick specimens
+            or large beam sets. Check convergence by doubling the order.
+            Depth integration time scales roughly linearly with depth_steps.
+            Bloch matrix diagonalization costs the same at any order.
         tds_tolerance: Relative residual diagonal cutoff for factoring Eq. 38.
 
     The image is not renormalized to the detector. Finite angular coverage,
