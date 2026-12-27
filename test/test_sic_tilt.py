@@ -8,7 +8,6 @@ from numpy.testing import assert_allclose
 
 from py4DSTEM.process.diffraction import Crystal
 
-
 # Table 3.1, https://kyutech.repo.nii.ac.jp/record/5326/files/sei_k_297.pdf
 # Lattice constants in Å, with ideal tetrahedral bilayers (unrelaxed).
 A, C = 3.084, 10.089
