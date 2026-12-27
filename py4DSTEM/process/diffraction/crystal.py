@@ -1,6 +1,7 @@
 # Functions for calculating diffraction patterns, matching them to experiments, and creating orientation and phase maps.
 
 import numpy as np
+from numpy.typing import ArrayLike
 from scipy.ndimage import gaussian_filter
 import matplotlib.pyplot as plt
 from matplotlib.patches import Circle
@@ -62,6 +63,8 @@ class Crystal:
     from py4DSTEM.process.diffraction.crystal_bloch import (
         generate_dynamical_diffraction_pattern,
         generate_CBED,
+        generate_Kikuchi,
+        generate_Kikuchi_map,
         calculate_dynamical_structure_factors,
     )
 
@@ -189,7 +192,9 @@ class Crystal:
                 ]
             )
 
-        # Inverse lattice, metric tensors
+        # De Graef §1.8, Eqs. (1.64–1.66). Basis vectors are stored as rows:
+        # direct structure matrix a = lat_real.T, reciprocal b = lat_inv.T,
+        # b.T @ a = I. Reciprocal lengths are in cycles/Å (no 2π).
         self.metric_real = self.lat_real @ self.lat_real.T
         self.metric_inv = np.linalg.inv(self.metric_real)
         self.lat_inv = self.metric_inv @ self.lat_real
@@ -643,7 +648,6 @@ class Crystal:
             np.arange(-num_tile, num_tile + 1),
         )
         hkl = np.vstack([xa.ravel(), ya.ravel(), za.ravel()])
-        # g_vec_all = self.lat_inv @ hkl
         g_vec_all = (hkl.T @ self.lat_inv).T
 
         # Delete lattice vectors outside of k_max
@@ -1281,12 +1285,12 @@ class Crystal:
             ]
         )
 
-    def cartesian_to_miller(self, vec_cartesian):
-        vec_miller = self.lat_real.T @ self.metric_inv @ vec_cartesian
+    def cartesian_to_miller(self, vec_cartesian: ArrayLike) -> np.ndarray:
+        vec_miller = self.lat_real @ vec_cartesian
         return vec_miller / np.linalg.norm(vec_miller)
 
-    def miller_to_cartesian(self, vec_miller):
-        vec_cartesian = self.lat_inv.T @ self.metric_real @ vec_miller
+    def miller_to_cartesian(self, vec_miller: ArrayLike) -> np.ndarray:
+        vec_cartesian = self.lat_inv.T @ vec_miller
         return vec_cartesian / np.linalg.norm(vec_cartesian)
 
     def rational_ind(

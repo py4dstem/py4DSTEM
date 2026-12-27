@@ -2,7 +2,8 @@ import warnings
 import numpy as np
 import numpy.lib.recfunctions as rfn
 from scipy import linalg
-from typing import Union, Optional, Dict, Tuple, List
+from numpy.typing import ArrayLike, DTypeLike
+from typing import TYPE_CHECKING, Union, Optional, Dict, Tuple, List
 from time import time
 from tqdm import tqdm
 from dataclasses import dataclass
@@ -10,6 +11,10 @@ from dataclasses import dataclass
 from emdfile import PointList
 from py4DSTEM.process.utils import electron_wavelength_angstrom, single_atom_scatter
 from py4DSTEM.process.diffraction.WK_scattering_factors import compute_WK_factor
+
+
+if TYPE_CHECKING:
+    from .crystal import Crystal
 
 
 @dataclass
@@ -412,7 +417,7 @@ def generate_dynamical_diffraction_pattern(
     t0 = time()
 
     psi_0 = np.zeros((n_beams,))
-    psi_0[int(np.where((hkl == [0, 0, 0]).all(axis=1))[0])] = 1.0
+    psi_0[np.flatnonzero((hkl == 0).all(axis=1)).item()] = 1.0
 
     # calculate the diffraction intensities (and amplitudes) for each thichness matrix
     # I = |psi|^2 ; psi = C @ E(z) @ C^-1 @ psi_0, where E(z) is the thickness matrix
@@ -527,50 +532,11 @@ def generate_CBED(
 
     alpha_rad = alpha_mrad / 1000.0
 
-    # figure out the projected x and y directions from the beams input
-    hkl = np.vstack((beams.data["h"], beams.data["k"], beams.data["l"])).T.astype(
-        np.float64
-    )
-    qxy = np.vstack((beams.data["qx"], beams.data["qy"])).T.astype(np.float64)
-
-    # If there are only two beams, augment the list with a third perpendicular spot
-    if qxy.shape[0] == 2:
-        assert (
-            two_beam_zone_axis_lattice is not None
-        ), "When only two beams are present, two_beam_zone_axis_lattice must be specified."
-        hkl_reflection = hkl[1] if np.all(qxy[0] == 0.0) else hkl[0]
-        qxy_reflection = qxy[1] if np.all(qxy[0] == 0.0) else qxy[0]
-        orthogonal_spot = np.cross(two_beam_zone_axis_lattice, hkl_reflection)
-        hkl_augmented = np.vstack((hkl, orthogonal_spot))
-        qxy_augmented = np.vstack((qxy, np.flipud(qxy_reflection)))
-        proj = np.linalg.lstsq(qxy_augmented, hkl_augmented, rcond=-1)[0]
-        hkl_proj_x = proj[0] / np.linalg.norm(proj[0])
-    # Otherwise calculate them based on the pattern
-    else:
-        proj = np.linalg.lstsq(qxy, hkl, rcond=-1)[0]
-        hkl_proj_x = proj[0] / np.linalg.norm(proj[0])
-
-    # get unit vector in zone axis direction and projected x and y Cartesian directions:
-    zone_axis_rotation_matrix = self.parse_orientation(
-        zone_axis_lattice=zone_axis_lattice,
-        zone_axis_cartesian=zone_axis_cartesian,
-        proj_x_lattice=hkl_proj_x,
-    )
-    ZA = np.array(zone_axis_rotation_matrix[:, 2]) / np.linalg.norm(
-        np.array(zone_axis_rotation_matrix[:, 2])
-    )
-    proj_x = zone_axis_rotation_matrix[:, 0] / np.linalg.norm(
-        zone_axis_rotation_matrix[:, 0]
-    )
-    proj_y = zone_axis_rotation_matrix[:, 1] / np.linalg.norm(
-        zone_axis_rotation_matrix[:, 1]
-    )
-
-    # the foil normal should be the zone axis if unspecified
-    if foil_normal_lattice is None:
-        foil_normal_lattice = zone_axis_lattice
-    if foil_normal_cartesian is None:
-        foil_normal_cartesian = zone_axis_cartesian
+    proj_x, proj_y, ZA = _detector_frame(
+        self, beams, zone_axis_lattice, zone_axis_cartesian, two_beam_zone_axis_lattice
+    ).T
+    if foil_normal_lattice is None and foil_normal_cartesian is None:
+        foil_normal_cartesian = ZA
 
     # TODO: refine pixel size to center reflections on pixels
 
@@ -588,8 +554,9 @@ def generate_CBED(
     tx_pixels = tx_pixels[keep_mask].astype(np.intp)
     ty_pixels = ty_pixels[keep_mask].astype(np.intp)
 
-    tx_rad = tx_pixels / alpha_pix * alpha_rad
-    ty_rad = ty_pixels / alpha_pix * alpha_rad
+    # Rounding the aperture radius must not rescale the angular pixel pitch.
+    tx_rad = tx_pixels * pixel_size_inv_A * self.wavelength
+    ty_rad = ty_pixels * pixel_size_inv_A * self.wavelength
 
     # calculate plane waves as zone axes using small angle approximation for tilting
     tZA = ZA - (tx_rad[:, None] * proj_x) - (ty_rad[:, None] * proj_y)
@@ -695,3 +662,137 @@ def generate_CBED(
             return (DP[0], probe, mask) if len(thickness) == 1 else (DP, probe, mask)
         else:
             return (DP[0], probe) if len(thickness) == 1 else (DP, probe)
+
+
+def _detector_frame(
+    crystal: "Crystal",
+    beams: PointList,
+    zone_axis_lattice: ArrayLike | None,
+    zone_axis_cartesian: ArrayLike | None,
+    two_beam_zone_axis_lattice: ArrayLike | None,
+) -> np.ndarray:
+    """Recover detector axes in crystal Cartesian coordinates from indexed spots."""
+    if zone_axis_lattice is None and zone_axis_cartesian is None:
+        zone_axis_lattice = two_beam_zone_axis_lattice
+    z = crystal.parse_orientation(
+        zone_axis_lattice=zone_axis_lattice, zone_axis_cartesian=zone_axis_cartesian
+    )[:, 2]
+    hkl = np.column_stack([beams.data[key] for key in "hkl"])
+    # De Graef's reciprocal structure matrix b converts indices to Cartesian g.
+    b = crystal.lat_inv.T
+    g = hkl @ b.T
+    g -= np.outer(g @ z, z)
+    # For g = qx*x + qy*y, qx*g - qy*(z cross g) = |q|²*x.
+    # Summing fits the azimuth even with only one nonzero reflection.
+    x = beams.data["qx"] @ g - beams.data["qy"] @ np.cross(z, g)
+    if np.linalg.norm(x) == 0:
+        raise ValueError("Detector azimuth requires a nonzero indexed reflection")
+    return crystal.parse_orientation(zone_axis_cartesian=z, proj_x_cartesian=x)
+
+
+def _kikuchi_absorption(
+    crystal: "Crystal",
+    beams: PointList,
+    thickness: ArrayLike,
+    direction: np.ndarray,
+    normal: np.ndarray,
+    cache: DynamicalMatrixCache | None = None,
+) -> np.ndarray:
+    """Fraction of the incident beam lost to absorption at each thickness."""
+    patterns = crystal.generate_dynamical_diffraction_pattern(
+        beams=beams,
+        thickness=thickness,
+        zone_axis_cartesian=direction,
+        foil_normal_cartesian=normal,
+        always_return_list=True,
+        dynamical_matrix_cache=cache,
+    )
+    # Sum diffracted intensities after coherent propagation (De Graef 5.60).
+    # Squaring complex eigenmode coefficients directly depends on their phases.
+    return np.array([1.0 - p.data["intensity"].sum() for p in patterns])
+
+
+def generate_Kikuchi(
+    self: "Crystal",
+    beams: PointList,
+    thickness: ArrayLike,
+    pixel_size_inv_A: float,
+    DP_size_inv_A: float | None = None,
+    DP_size_pixels: int | None = None,
+    zone_axis_lattice: ArrayLike | None = None,
+    zone_axis_cartesian: ArrayLike | None = None,
+    foil_normal_lattice: ArrayLike | None = None,
+    foil_normal_cartesian: ArrayLike | None = None,
+    dtype: DTypeLike = np.float32,
+    progress_bar: bool = True,
+    two_beam_zone_axis_lattice: ArrayLike | None = None,
+) -> np.ndarray:
+    """Simulate a small-angle Kikuchi pattern using Bloch-wave absorption.
+
+    Supply indexed beams and dynamical structure factors as for generate_CBED.
+    DP_size_pixels is the side length, or DP_size_inv_A the half-width in Å⁻¹.
+    The incident direction is centered at pixel N//2 on each axis.
+    Returns (qx, qy) for one thickness in Å or (thickness, qx, qy) for several.
+    """
+    if pixel_size_inv_A <= 0:
+        raise ValueError("pixel_size_inv_A must be positive")
+    if DP_size_pixels is None:
+        if DP_size_inv_A is None:
+            raise ValueError("Specify DP_size_inv_A or DP_size_pixels")
+        DP_size_pixels = int(2 * DP_size_inv_A / pixel_size_inv_A)
+    n = DP_size_pixels
+    if not isinstance(n, (int, np.integer)) or n < 1:
+        raise ValueError("Pattern size must be a positive integer")
+    x, y, z = _detector_frame(
+        self, beams, zone_axis_lattice, zone_axis_cartesian, two_beam_zone_axis_lattice
+    ).T
+    normal = z
+    if foil_normal_lattice is not None or foil_normal_cartesian is not None:
+        normal = self.parse_orientation(
+            zone_axis_lattice=foil_normal_lattice,
+            zone_axis_cartesian=foil_normal_cartesian,
+        )[:, 2]
+    thickness = np.atleast_1d(thickness)
+    result = np.empty((len(thickness), n, n), dtype=dtype)
+    tilt = (np.arange(n) - n // 2) * pixel_size_inv_A * self.wavelength
+    cache = DynamicalMatrixCache()
+    for i in tqdm(range(n), disable=not progress_bar):
+        for j in range(n):
+            direction = z - tilt[i] * x - tilt[j] * y
+            result[:, i, j] = _kikuchi_absorption(
+                self, beams, thickness, direction, normal, cache
+            )
+    return result[0] if len(thickness) == 1 else result
+
+
+def generate_Kikuchi_map(
+    self: "Crystal",
+    thickness: ArrayLike,
+    zone_axis_range: str | np.ndarray = "auto",
+    angle_step_zone_axis: float = 0.5,
+    k_max: float = 2.5,
+    sigma_excitation_error: float = 0.05,
+    progress_bar: bool = True,
+) -> np.ndarray:
+    """Return absorption by thickness (Å) and Cartesian orientation_vecs index.
+
+    Replaces the current orientation plan. As in orientation_plan, the automatic
+    zone-axis range requires pymatgen.
+    """
+    self.orientation_plan(
+        zone_axis_range=zone_axis_range,
+        angle_step_zone_axis=angle_step_zone_axis,
+        accel_voltage=self.accel_voltage,
+        calculate_correlation_array=False,
+        progress_bar=progress_bar,
+    )
+    thickness = np.atleast_1d(thickness)
+    result = np.empty((len(thickness), len(self.orientation_vecs)))
+    for i, z in enumerate(tqdm(self.orientation_vecs, disable=not progress_bar)):
+        beams = self.generate_diffraction_pattern(
+            zone_axis_cartesian=z,
+            sigma_excitation_error=sigma_excitation_error,
+            k_max=k_max,
+        )
+        result[:, i] = _kikuchi_absorption(self, beams, thickness, z, z)
+    return result
