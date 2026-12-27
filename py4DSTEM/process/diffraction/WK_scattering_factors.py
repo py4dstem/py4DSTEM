@@ -85,7 +85,7 @@ def compute_WK_factor(
         argu = B[i] * S**2
         sub = argu < 0.1
         WK[sub] += A[i] * B[i] * (1.0 - 0.5 * argu[sub])
-        sub = np.logical_and(argu >= 1.0, argu <= 20.0)
+        sub = np.logical_and(argu >= 0.1, argu <= 20.0)
         WK[sub] += A[i] * (1.0 - np.exp(-argu[sub])) / S[sub] ** 2
         sub = argu > 20.0
         WK[sub] += A[i] / S[sub] ** 2
@@ -167,7 +167,9 @@ def compute_WK_factor(
     ##########################################################
     # calculate phonon contribution, following FPHON(G,UL,A,B)
     Fphon = 0.0
-    if include_phonon:
+    # Zero displacement gives identically zero phonon loss. Avoid the
+    # singular intermediate terms in RI2 at this limit.
+    if include_phonon and UL != 0.0:
         U2 = UL**2
 
         A1 = A * (4.0 * np.pi) ** 2
