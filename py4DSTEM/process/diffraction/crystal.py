@@ -47,6 +47,7 @@ class Crystal:
         plot_structure_factors,
         plot_scattering_intensity,
         plot_orientation_zones,
+        plot_Kikuchi_map,
         plot_orientation_plan,
         plot_orientation_maps,
         plot_fiber_orientation_maps,

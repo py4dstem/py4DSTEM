@@ -6,6 +6,7 @@ from mpl_toolkits.mplot3d import Axes3D, art3d
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 from scipy.signal import medfilt
+from scipy.spatial import ConvexHull
 from scipy.ndimage import gaussian_filter
 from scipy.ndimage import distance_transform_edt
 from skimage.morphology import dilation, erosion
@@ -527,6 +528,134 @@ def plot_scattering_intensity(
 
     if returnfig:
         return fig, ax
+
+
+def _validate_zone_order(max_order: int) -> None:
+    if (
+        not isinstance(max_order, (int, np.integer))
+        or isinstance(max_order, bool)
+        or max_order < 1
+    ):
+        raise ValueError("max_order must be a positive integer")
+
+
+def _zone_axes(
+    lattice: np.ndarray, hexagonal: bool, max_order: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Enumerate primitive direct-lattice directions and their unit vectors."""
+    _validate_zone_order(max_order)
+    r = np.arange(-int(max_order), int(max_order) + 1)
+    indices = np.stack(np.meshgrid(r, r, r), axis=-1).reshape(-1, 3)
+    indices = indices[np.gcd.reduce(indices, axis=1) == 1]
+    if hexagonal:
+        u, v, w = indices.T
+        t = -u - v
+        keep = np.abs(t) <= max_order
+        indices = np.column_stack((u, v, t, w))[keep]
+        uvw = np.column_stack((u - t, v - t, w))[keep]
+    else:
+        uvw = indices
+    vectors = uvw @ np.asarray(lattice, dtype=float)
+    vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
+    return indices, vectors
+
+
+def _label_zone_axes(ax: Axes, points: np.ndarray, labels: np.ndarray) -> None:
+    """Keep markers at exact directions and stagger nearby labels in points."""
+    ax.scatter(*points.T, s=20, c="#006753", edgecolors="white", zorder=3)
+    ax.apply_aspect()
+    positions = ax.transData.transform(points) * 72 / ax.figure.dpi
+    placed = []
+    # Give lower-order axes first choice of the space around their marker.
+    for j in np.argsort(np.max(abs(labels), axis=1)):
+        x, y = positions[j]
+        digits = [str(i) if i >= 0 else rf"\overline{{{-i}}}" for i in labels[j]]
+        label = (r"\," if np.max(abs(labels[j])) >= 10 else "").join(digits)
+        width = 10 + 7 * sum(len(str(abs(i))) for i in labels[j])
+        sign = 1 if points[j, 1] >= 0 else -1
+        dy = sign * 11
+        while any(
+            abs(x - a) < (width + w) / 2 and abs(y + dy - b) < 15 for a, b, w in placed
+        ):
+            dy += sign * 16
+        placed.append((x, y + dy, width))
+        ax.annotate(
+            f"$[{label}]$",
+            points[j],
+            xytext=(0, dy),
+            textcoords="offset points",
+            ha="center",
+            va="center",
+            fontsize=10,
+            color="#00483b",
+            bbox=dict(facecolor="white", edgecolor="none", pad=1, alpha=0.88),
+            arrowprops=(
+                dict(arrowstyle="-", color="#006753", lw=0.7, shrinkB=3)
+                if abs(dy) > 11
+                else None
+            ),
+        )
+
+
+def plot_Kikuchi_map(
+    self,
+    intensity: np.ndarray,
+    *,
+    annotate: bool = False,
+    max_order: int = 2,
+    ax: Optional[Axes] = None,
+) -> Axes:
+    """Plot one thickness from generate_Kikuchi_map on the current orientation plan.
+
+    Pass a row of the returned array, or the whole array for one thickness.
+    With annotate=True, mark exact zone directions whose reduced [uvw] or
+    hexagonal [uvtw] indices all have absolute value at most max_order.
+    The returned Matplotlib axes can be used to customize or save the plot.
+    """
+    vectors = self.orientation_vecs
+    values = np.asarray(intensity).squeeze()
+    if values.shape != (len(vectors),) or len(vectors) < 3:
+        raise ValueError("Plot one thickness with at least three orientation samples")
+    if annotate:
+        hexagonal = np.allclose(self.cell[3:], [90, 90, 120]) and np.isclose(
+            self.cell[0], self.cell[1]
+        )
+        labels, directions = _zone_axes(self.lat_real, hexagonal, max_order)
+    center = vectors.mean(axis=0)
+    if np.linalg.norm(center) < 1e-10:
+        raise ValueError(
+            "Choose a hemisphere or smaller range for stereographic plotting"
+        )
+    center /= np.linalg.norm(center)
+    x = np.cross([0, 1, 0], center)
+    if np.linalg.norm(x) < 1e-10:
+        x = np.cross([0, 0, 1], center)
+    x /= np.linalg.norm(x)
+    basis = np.column_stack((x, np.cross(center, x)))
+
+    def project(v: np.ndarray) -> np.ndarray:
+        return (v @ basis) / (1 + v @ center)[:, None]
+
+    xy = project(vectors)
+    if ax is None:
+        _, ax = plt.subplots(figsize=(7, 7), constrained_layout=True)
+    low, high = np.percentile(values, [5, 99])
+    ax.tripcolor(*xy.T, values, shading="gouraud", cmap="gray", vmin=low, vmax=high)
+    ax.set_aspect("equal")
+    # Leave room for leader lines above and below narrow symmetry wedges.
+    width, height = np.ptp(xy, axis=0)
+    ax.margins(x=0.1, y=max(0.1, 0.16 * width / height) if annotate else 0.1)
+    ax.set_axis_off()
+    if annotate:
+        # Test against great-circle edges in 3D. A straight chord in the
+        # projection would exclude unsampled directions on a curved edge.
+        boundary = vectors[ConvexHull(xy).vertices]
+        normals = np.cross(boundary, np.roll(boundary, -1, axis=0))
+        normals /= np.linalg.norm(normals, axis=1, keepdims=True)
+        edges = np.unique(normals.round(10), axis=0)
+        inside = np.all(directions @ edges.T >= -1e-9, axis=1)
+        _label_zone_axes(ax, project(directions[inside]), labels[inside])
+    return ax
 
 
 def plot_orientation_zones(

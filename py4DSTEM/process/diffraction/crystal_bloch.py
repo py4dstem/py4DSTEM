@@ -1,5 +1,8 @@
 import warnings
 import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 import numpy.lib.recfunctions as rfn
 from scipy import linalg
 from numpy.typing import ArrayLike, DTypeLike
@@ -860,12 +863,31 @@ def generate_Kikuchi_map(
     k_max: float = 2.5,
     sigma_excitation_error: float = 0.05,
     progress_bar: bool = True,
-) -> np.ndarray:
+    *,
+    plot: bool = False,
+    annotate: bool = False,
+    max_order: int = 2,
+    returnfig: bool = False,
+) -> np.ndarray | tuple[np.ndarray, Figure, Axes | np.ndarray]:
     """Return absorption by thickness (Å) and Cartesian orientation_vecs index.
 
     Replaces the current orientation plan. As in orientation_plan, the automatic
     zone-axis range requires pymatgen.
+
+    Set plot=True to draw a stereographic map for each thickness. Setting
+    annotate=True also enables plotting and marks primitive zone axes up to
+    max_order, the largest absolute direction index (four indices for hexagonal
+    cells). For example, max_order=1 includes [111] but excludes [112].
+
+    By default, return only the (thickness, direction) array. With returnfig=True,
+    create the plot and return (result, fig, ax). For multiple thicknesses, ax
+    is a one-dimensional array of axes in thickness order. To change labels
+    without recomputing the map, call plot_Kikuchi_map(result[0], annotate=True).
     """
+    if annotate:
+        from .crystal_viz import _validate_zone_order
+
+        _validate_zone_order(max_order)
     self.orientation_plan(
         zone_axis_range=zone_axis_range,
         angle_step_zone_axis=angle_step_zone_axis,
@@ -882,4 +904,14 @@ def generate_Kikuchi_map(
             k_max=k_max,
         )
         result[:, i] = _kikuchi_absorption(self, beams, thickness, z, z)
+    if plot or annotate or returnfig:
+        count = len(thickness)
+        fig, axes = plt.subplots(
+            1, count, figsize=(7 * count, 7), constrained_layout=True
+        )
+        for ax, t, values in zip(np.atleast_1d(axes), thickness, result):
+            self.plot_Kikuchi_map(values, annotate=annotate, max_order=max_order, ax=ax)
+            ax.set_title(f"Kikuchi map · {t:g} Å")
+        if returnfig:
+            return result, fig, axes
     return result

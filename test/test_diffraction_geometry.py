@@ -2,6 +2,7 @@
 
 import unittest
 
+import matplotlib.pyplot as plt
 import numpy as np
 from emdfile import PointList
 from numpy.testing import assert_allclose
@@ -183,6 +184,66 @@ class TestGeometry(unittest.TestCase):
         )
         assert_allclose(c.orientation_vecs[0], z, atol=1e-12)
         assert_allclose(mapping[:, 0], pattern[:, 1, 1], rtol=1e-5)
+
+    def test_kikuchi_zone_labels(self) -> None:
+        c = crystal(4.0)
+        c.calculate_dynamical_structure_factors(
+            200e3, method="Lobato-absorptive", k_max=1.2
+        )
+        args = dict(
+            thickness=100,
+            zone_axis_range=np.array([[0, 1, 1], [1, 1, 1]]),
+            angle_step_zone_axis=15,
+            k_max=0.55,
+            progress_bar=False,
+        )
+        figures = plt.get_fignums()
+        values = c.generate_Kikuchi_map(**args)
+        self.assertEqual(plt.get_fignums(), figures)
+        annotated, fig, ax = c.generate_Kikuchi_map(
+            **args, annotate=True, max_order=1, returnfig=True
+        )
+        self.addCleanup(plt.close, fig)
+        self.assertIs(ax.figure, fig)
+        assert_allclose(annotated, values)
+        self.assertCountEqual(
+            [s.get_text() for s in ax.texts], ["$[001]$", "$[011]$", "$[111]$"]
+        )
+        ax.clear()
+        c.plot_Kikuchi_map(values, ax=ax, annotate=True, max_order=2)
+        # Include primitive edge directions even between sampled orientations.
+        self.assertCountEqual(
+            [s.get_text() for s in ax.texts],
+            [f"$[{s}]$" for s in ("001", "011", "111", "012", "112", "122")],
+        )
+        with self.assertRaisesRegex(ValueError, "max_order"):
+            c.generate_Kikuchi_map(**args, annotate=True, max_order=0)
+
+        series, fig, axes = c.generate_Kikuchi_map(
+            **dict(args, thickness=[100, 200]), returnfig=True
+        )
+        self.addCleanup(plt.close, fig)
+        self.assertEqual(axes.shape, (2,))
+        assert_allclose(series[0], values[0])
+        for axis, row in zip(axes, series):
+            self.assertIs(axis.figure, fig)
+            assert_allclose(axis.collections[0].get_array(), row)
+
+    def test_hexagonal_zone_labels(self) -> None:
+        c = crystal([3.2, 3.2, 5.2, 90, 90, 120])
+        c.orientation_vecs = np.array([[0, 0, 1], [1, 0, 0], [np.sqrt(3) / 2, 0.5, 0]])
+        ax = c.plot_Kikuchi_map(np.arange(3), annotate=True, max_order=2)
+        self.addCleanup(plt.close, ax.figure)
+        # These three labels must lie on the projected corners themselves.
+        corner_labels = [
+            "$[0001]$",
+            r"$[2\overline{1}\overline{1}0]$",
+            r"$[10\overline{1}0]$",
+        ]
+        xy = {s.get_text(): s.xy for s in ax.texts}
+        corners = ax.collections[0].get_paths()[0].vertices[:3]
+        for key in corner_labels:
+            self.assertLess(np.linalg.norm(corners - xy[key], axis=1).min(), 1e-12)
 
     def test_kikuchi_origin_invariance(self) -> None:
         # Same HCP Mg crystal with the origin at an atom or an inversion center.
