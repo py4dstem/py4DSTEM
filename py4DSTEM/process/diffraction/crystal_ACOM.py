@@ -2811,13 +2811,15 @@ def symmetry_reduce_directions(
 
     # loop over orientation matrix directions
     for a0 in range(3):
+        # The tolerance keeps directions on the edges of the zone axis range,
+        # which would otherwise be rejected at random due to rounding errors.
         in_range = np.all(
             np.sum(
                 self.symmetry_reduction
                 * orientation.matrix[match_ind, :, a0][None, :, None],
                 axis=1,
             )
-            >= 0,
+            >= -1e-8,
             axis=1,
         )
 

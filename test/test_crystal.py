@@ -4,6 +4,7 @@ from pymatgen.core import Lattice, Structure
 from pymatgen.symmetry.groups import SpaceGroup
 
 from py4DSTEM.process.diffraction import Crystal
+from py4DSTEM.process.diffraction.utils import Orientation
 
 # from py4DSTEM.classes import (
 #    Crystal
@@ -149,3 +150,32 @@ def test_fiber_angles_start(fiber_angles, edges):
     )
     x, y, _ = crystal.orientation_zone_axis_range[1:].T
     assert np.allclose(np.rad2deg(np.arctan2(y, x)), edges)
+
+
+@pytest.mark.parametrize("space_group", ["P4mm", "P6mm", "P4/mmm"])
+def test_symmetry_reduce_wedge_edges(space_group):
+    """Directions on the edges of the wedge must be reduced, despite rounding errors."""
+    crystal = make_crystal(
+        space_group,
+        Lattice.hexagonal(7, 9) if "6" in space_group else Lattice.tetragonal(7, 9),
+        ["Fe"],
+        [[0.13, 0.21, 0.34]],
+    )
+    crystal.orientation_plan(
+        zone_axis_range="auto",
+        angle_step_zone_axis=5.0,
+        angle_step_in_plane=30.0,
+        calculate_correlation_array=False,
+        progress_bar=False,
+    )
+
+    # The templates include all zone axes along the edges
+    orientation = Orientation(num_matches=crystal.orientation_num_zones)
+    orientation.matrix = crystal.orientation_rotation_matrices
+    for match_ind in range(orientation.num_matches):
+        crystal.symmetry_reduce_directions(orientation, match_ind=match_ind)
+
+    # Weights of the two in-plane corners of the wedge
+    family = orientation.family.transpose(0, 2, 1)
+    weights = family @ np.linalg.inv(crystal.orientation_zone_axis_range)
+    assert np.all(weights[:, :, 1:] > -1e-6)
