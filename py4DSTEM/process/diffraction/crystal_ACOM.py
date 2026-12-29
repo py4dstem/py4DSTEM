@@ -94,7 +94,9 @@ def orientation_plan(
     fiber_axis (float):
         (3,) vector specifying the fiber axis
     fiber_angles (float):
-        (2,) vector specifying angle range from fiber axis, and in-plane angular range [degrees]
+        (2,) vector specifying angle range from fiber axis, and in-plane angular range [degrees].
+        The in-plane range is centered on the 1st unit cell vector, unless a 3rd value gives
+        the angle from this vector to the start of the range (for in-plane ranges < 180 degrees).
     cartesian_directions (bool):
         When set to true, all zone axes and projection directions
         are specified in Cartesian directions.
@@ -183,6 +185,22 @@ def orientation_plan(
         if isinstance(zone_axis_range, list):
             zone_axis_range = np.array(zone_axis_range)
         elif zone_axis_range == "fiber":
+            # The wedge of these point groups lies between mirror planes of the Laue
+            # group. If one of the planes contains the 1st unit cell vector, a wedge
+            # centered on this vector would be mapped onto itself and miss half of the
+            # zone axes, so the wedge has to start at this vector instead.
+            groups = ("mm2", "422", "4mm", "-42m", "32", "-3m", "622", "6mm")
+            if self.pointgroup.get_point_group_symbol() in groups:
+                n = np.cross(fiber_axis, self.lat_real[0, :])
+                n = n / np.linalg.norm(n)
+                mirror = np.identity(3) - 2 * (n[:, None] @ n[None, :])
+                if any(
+                    np.allclose(sign * op.rotation_matrix, mirror, atol=0.1)
+                    for op in self.pointgroup.get_point_group_operations(cartesian=True)
+                    for sign in (1, -1)  # Laue group = point group + inversion
+                ):
+                    fiber_angles = [*fiber_angles, 0.0]
+
             self.orientation_fiber_axis = np.asarray(fiber_axis)
             self.orientation_fiber_angles = np.asarray(fiber_angles)
 
@@ -206,7 +224,7 @@ def orientation_plan(
                 self.orientation_fiber_axis
             )
 
-            # update fiber axis to be centered on the 1st unit cell vector
+            # in-plane vectors, with v2 along the 1st unit cell vector
             v3 = np.cross(self.orientation_fiber_axis, self.lat_real[0, :])
             v2 = np.cross(
                 v3,
@@ -232,24 +250,23 @@ def orientation_plan(
                 else:
                     phi = self.orientation_fiber_angles[1] * np.pi / 180.0
 
+                # The range is centered on v2, unless its start is specified
+                if self.orientation_fiber_angles.size > 2:
+                    phi_start = np.deg2rad(self.orientation_fiber_angles[2])
+                else:
+                    phi_start = -phi / 2
+                phi_end = phi_start + phi
+
                 # Generate zone axis range
-                v2output = self.orientation_fiber_axis * np.cos(theta) + v2 * np.sin(
-                    theta
-                )
-                v3output = (
-                    self.orientation_fiber_axis * np.cos(theta)
-                    + (v2 * np.sin(theta)) * np.cos(phi)
-                    + (v3 * np.sin(theta)) * np.sin(phi)
-                )
                 v2output = (
                     self.orientation_fiber_axis * np.cos(theta)
-                    + (v2 * np.sin(theta)) * np.cos(phi / 2)
-                    - (v3 * np.sin(theta)) * np.sin(phi / 2)
+                    + (v2 * np.sin(theta)) * np.cos(phi_start)
+                    + (v3 * np.sin(theta)) * np.sin(phi_start)
                 )
                 v3output = (
                     self.orientation_fiber_axis * np.cos(theta)
-                    + (v2 * np.sin(theta)) * np.cos(phi / 2)
-                    + (v3 * np.sin(theta)) * np.sin(phi / 2)
+                    + (v2 * np.sin(theta)) * np.cos(phi_end)
+                    + (v3 * np.sin(theta)) * np.sin(phi_end)
                 )
 
                 self.orientation_zone_axis_range = np.vstack(
